@@ -43,13 +43,11 @@ use dbus::nonblock::stdintf::org_freedesktop_dbus::{Introspectable, ObjectManage
 use dbus::nonblock::{Proxy, SyncConnection};
 use dbus_tokio::connection::IOResourceError;
 use futures::channel::oneshot;
-use futures::future::{self, Either};
 use futures::stream::{self, StreamExt, select_all};
-use futures::{FutureExt, Stream};
+use futures::{FutureExt, Stream, select};
 use std::collections::HashMap;
 use std::fmt::{self, Debug, Display, Formatter};
 use std::future::Future;
-use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
@@ -306,19 +304,19 @@ impl BluetoothSession {
         connection.set_signal_match_mode(true);
         // The resource is a task that should be spawned onto a tokio compatible
         // reactor ASAP. If the resource ever finishes, you lost connection to D-Bus.
-        let (close, closed) = oneshot::channel();
+        let (close, mut closed) = oneshot::channel();
         let task_connection = connection.clone();
         let dbus_handle = tokio::spawn(async move {
             // `IOResource` drops its `Arc<SyncConnection>` before its reactor registration, and once
             // every session and stream is gone that `Arc` is the last one, so the socket would close
             // before it is deregistered. This reference outlives the resource and keeps it open.
             let _connection = task_connection;
-            let resource = pin!(dbus_resource);
-            match future::select(resource, closed).await {
-                Either::Left((err, _)) => Err(SpawnError::DbusConnectionLost(err)),
+            let mut resource = dbus_resource.fuse();
+            select! {
+                err = resource => Err(SpawnError::DbusConnectionLost(err)),
                 // Every session and stream was dropped. Returning drops the resource, which
                 // closes the connection.
-                Either::Right(_) => Ok(()),
+                _ = closed => Ok(()),
             }
         });
         let io_task = Arc::new(IoTaskGuard { _close: close });
