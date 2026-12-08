@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Bugfixes
+
+- The manufacturer data and service data in the `InterfacesAdded` signal that announces a new
+  device are now reported as `DeviceEvent::ManufacturerData` and `DeviceEvent::ServiceData` after
+  its `DeviceEvent::Discovered`. Previously they were dropped, and BlueZ reports them again only
+  when they change, so the advertisement that made BlueZ create the device was lost to listeners.
+
 ## 0.9.1
 
 ### Bugfixes
