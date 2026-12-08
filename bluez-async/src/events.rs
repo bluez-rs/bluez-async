@@ -145,14 +145,32 @@ impl BluetoothEvent {
         log::trace!("InterfacesAdded: {:?}", interfaces_added);
         let mut events = vec![];
         let object_path = interfaces_added.object;
-        if let Some(_device) =
+        if let Some(device) =
             OrgBluezDevice1Properties::from_interfaces(&interfaces_added.interfaces)
         {
             let id = DeviceId { object_path };
             events.push(BluetoothEvent::Device {
-                id,
+                id: id.clone(),
                 event: DeviceEvent::Discovered,
-            })
+            });
+            // The advertisement that made BlueZ create the device carries its first manufacturer
+            // and service data; later PropertiesChanged signals report only changes to them.
+            if let Some(manufacturer_data) = device.manufacturer_data() {
+                events.push(BluetoothEvent::Device {
+                    id: id.clone(),
+                    event: DeviceEvent::ManufacturerData {
+                        manufacturer_data: convert_manufacturer_data(manufacturer_data),
+                    },
+                });
+            }
+            if let Some(service_data) = device.service_data() {
+                events.push(BluetoothEvent::Device {
+                    id,
+                    event: DeviceEvent::ServiceData {
+                        service_data: convert_service_data(service_data),
+                    },
+                });
+            }
         }
         events
     }
@@ -369,6 +387,42 @@ mod tests {
     }
 
     #[test]
+    fn device_discovered_with_advertisement_data() {
+        let mut manufacturer_data = HashMap::new();
+        manufacturer_data.insert(42, vec![1u8, 2, 3]);
+        let mut service_data = HashMap::new();
+        service_data.insert(uuid_from_u32(0x11223344), vec![4u8, 5, 6]);
+        let mut properties: PropMap = HashMap::new();
+        properties.insert(
+            "ManufacturerData".to_string(),
+            manufacturer_data_variant(manufacturer_data.clone()),
+        );
+        properties.insert(
+            "ServiceData".to_string(),
+            service_data_variant(service_data.clone()),
+        );
+        let message = device_added_message("/org/bluez/hci0/dev_11_22_33_44_55_66", properties);
+        let id = DeviceId::new("/org/bluez/hci0/dev_11_22_33_44_55_66");
+        assert_eq!(
+            BluetoothEvent::message_to_events(message),
+            vec![
+                BluetoothEvent::Device {
+                    id: id.clone(),
+                    event: DeviceEvent::Discovered
+                },
+                BluetoothEvent::Device {
+                    id: id.clone(),
+                    event: DeviceEvent::ManufacturerData { manufacturer_data }
+                },
+                BluetoothEvent::Device {
+                    id,
+                    event: DeviceEvent::ServiceData { service_data }
+                },
+            ]
+        )
+    }
+
+    #[test]
     fn match_rules_all() {
         let match_rules = BluetoothEvent::match_rules(None::<DeviceId>, true);
 
@@ -453,7 +507,10 @@ mod tests {
     }
 
     fn new_device_message(device_path: &'static str) -> Message {
-        let properties = HashMap::new();
+        device_added_message(device_path, HashMap::new())
+    }
+
+    fn device_added_message(device_path: &'static str, properties: PropMap) -> Message {
         let mut interfaces = HashMap::new();
         interfaces.insert("org.bluez.Device1".to_string(), properties);
         let interfaces_added = ObjectManagerInterfacesAdded {
@@ -489,14 +546,10 @@ mod tests {
         device_path: &'static str,
         manufacturer_data: HashMap<u16, Vec<u8>>,
     ) -> Message {
-        let manufacturer_data: HashMap<_, _> = manufacturer_data
-            .into_iter()
-            .map::<(u16, Variant<Box<dyn RefArg>>), _>(|(k, v)| (k, Variant(Box::new(v))))
-            .collect();
         let mut changed_properties: PropMap = HashMap::new();
         changed_properties.insert(
             "ManufacturerData".to_string(),
-            Variant(Box::new(manufacturer_data)),
+            manufacturer_data_variant(manufacturer_data),
         );
         let properties_changed = PropertiesPropertiesChanged {
             interface_name: "org.bluez.Device1".to_string(),
@@ -510,20 +563,37 @@ mod tests {
         device_path: &'static str,
         service_data: HashMap<Uuid, Vec<u8>>,
     ) -> Message {
-        let service_data: HashMap<_, _> = service_data
-            .into_iter()
-            .map::<(String, Variant<Box<dyn RefArg>>), _>(|(k, v)| {
-                (k.to_string(), Variant(Box::new(v)))
-            })
-            .collect();
-        let mut changed_properties: HashMap<String, Variant<Box<dyn RefArg>>> = HashMap::new();
-        changed_properties.insert("ServiceData".to_string(), Variant(Box::new(service_data)));
+        let mut changed_properties: PropMap = HashMap::new();
+        changed_properties.insert(
+            "ServiceData".to_string(),
+            service_data_variant(service_data),
+        );
         let properties_changed = PropertiesPropertiesChanged {
             interface_name: "org.bluez.Device1".to_string(),
             changed_properties,
             invalidated_properties: vec![],
         };
         properties_changed.to_emit_message(&device_path.into())
+    }
+
+    fn manufacturer_data_variant(
+        manufacturer_data: HashMap<u16, Vec<u8>>,
+    ) -> Variant<Box<dyn RefArg>> {
+        let manufacturer_data: HashMap<_, _> = manufacturer_data
+            .into_iter()
+            .map::<(u16, Variant<Box<dyn RefArg>>), _>(|(k, v)| (k, Variant(Box::new(v))))
+            .collect();
+        Variant(Box::new(manufacturer_data))
+    }
+
+    fn service_data_variant(service_data: HashMap<Uuid, Vec<u8>>) -> Variant<Box<dyn RefArg>> {
+        let service_data: HashMap<_, _> = service_data
+            .into_iter()
+            .map::<(String, Variant<Box<dyn RefArg>>), _>(|(k, v)| {
+                (k.to_string(), Variant(Box::new(v)))
+            })
+            .collect();
+        Variant(Box::new(service_data))
     }
 
     fn device_services_message(device_path: &'static str, services: Vec<Uuid>) -> Message {
