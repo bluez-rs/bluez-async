@@ -280,6 +280,22 @@ struct IoTaskGuard {
     _close: oneshot::Sender<()>,
 }
 
+/// Drives the D-Bus I/O `resource` until it fails or the [`IoTaskGuard`] holding the sender of
+/// `closed` is dropped.
+async fn drive_io(
+    resource: impl Future<Output = IOResourceError>,
+    closed: oneshot::Receiver<()>,
+) -> Result<(), SpawnError> {
+    select! {
+        err = resource.fuse() => Err(SpawnError::DbusConnectionLost(err)),
+        // Every session and stream was dropped. Returning drops the resource, which closes the
+        // connection. The guard never sends, it only drops the sender, and a cancelled
+        // `oneshot::Receiver` reports itself as terminated, so `select!` would skip it without
+        // polling. `Fuse` only reports termination after the receiver has completed.
+        _ = closed.fuse() => Ok(()),
+    }
+}
+
 impl Debug for BluetoothSession {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         write!(f, "BluetoothSession")
@@ -304,20 +320,14 @@ impl BluetoothSession {
         connection.set_signal_match_mode(true);
         // The resource is a task that should be spawned onto a tokio compatible
         // reactor ASAP. If the resource ever finishes, you lost connection to D-Bus.
-        let (close, mut closed) = oneshot::channel();
+        let (close, closed) = oneshot::channel();
         let task_connection = connection.clone();
         let dbus_handle = tokio::spawn(async move {
             // `IOResource` drops its `Arc<SyncConnection>` before its reactor registration, and once
             // every session and stream is gone that `Arc` is the last one, so the socket would close
             // before it is deregistered. This reference outlives the resource and keeps it open.
             let _connection = task_connection;
-            let mut resource = dbus_resource.fuse();
-            select! {
-                err = resource => Err(SpawnError::DbusConnectionLost(err)),
-                // Every session and stream was dropped. Returning drops the resource, which
-                // closes the connection.
-                _ = closed => Ok(()),
-            }
+            drive_io(dbus_resource, closed).await
         });
         let io_task = Arc::new(IoTaskGuard { _close: close });
         Ok((
@@ -965,4 +975,36 @@ fn offset_to_propmap(offset: usize) -> PropMap {
         map.insert("offset".to_string(), Variant(Box::new(offset as u64)));
     }
     map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::future;
+
+    #[test]
+    fn io_task_runs_until_last_guard_dropped() {
+        let (close, closed) = oneshot::channel();
+        let guard = Arc::new(IoTaskGuard { _close: close });
+        let clone = guard.clone();
+        let mut io_task = Box::pin(drive_io(future::pending(), closed));
+
+        assert!((&mut io_task).now_or_never().is_none());
+        drop(guard);
+        assert!((&mut io_task).now_or_never().is_none());
+        drop(clone);
+        assert!(matches!(io_task.now_or_never(), Some(Ok(()))));
+    }
+
+    #[test]
+    fn io_task_reports_lost_connection() {
+        let (close, closed) = oneshot::channel();
+        let _guard = IoTaskGuard { _close: close };
+        let err = IOResourceError::Io(std::io::ErrorKind::BrokenPipe.into());
+
+        assert!(matches!(
+            drive_io(future::ready(err), closed).now_or_never(),
+            Some(Err(SpawnError::DbusConnectionLost(_)))
+        ));
+    }
 }
