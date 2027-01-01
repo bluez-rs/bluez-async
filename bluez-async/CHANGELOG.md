@@ -7,6 +7,9 @@
 - Dropping a `BluetoothSession`, all its clones and every event stream obtained from them now
   actually closes its D-Bus connection and completes the join handle with `Ok(())`. In 0.9.1 the
   task driving the connection never noticed the drop and kept running.
+- `BluetoothSession::new` no longer holds a global lock of libdbus while it waits for the D-Bus
+  daemon to answer. Previously, if the daemon was slow or didn't answer, any other thread closing a
+  D-Bus connection was blocked as well.
 
 ## 0.9.1
 

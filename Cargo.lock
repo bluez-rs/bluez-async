@@ -83,6 +83,7 @@ dependencies = [
  "dbus-tokio",
  "eyre",
  "futures",
+ "libc",
  "log",
  "pretty_env_logger",
  "serde",

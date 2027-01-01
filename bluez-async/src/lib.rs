@@ -39,13 +39,15 @@ use bluez_generated::{
 };
 use dbus::Path;
 use dbus::arg::{PropMap, Variant};
+use dbus::channel::Channel;
 use dbus::nonblock::stdintf::org_freedesktop_dbus::{Introspectable, ObjectManager, Properties};
 use dbus::nonblock::{Proxy, SyncConnection};
-use dbus_tokio::connection::IOResourceError;
+use dbus_tokio::connection::{IOResource, IOResourceError};
 use futures::channel::oneshot;
 use futures::stream::{self, StreamExt, select_all};
 use futures::{FutureExt, Stream, select};
 use std::collections::HashMap;
+use std::env::{self, VarError};
 use std::fmt::{self, Debug, Display, Formatter};
 use std::future::Future;
 use std::sync::Arc;
@@ -60,6 +62,9 @@ const DBUS_METHOD_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 // 0x7fffffff (the largest 32-bit signed integer) or INT32_MAX
 const DBUS_METHOD_CALL_MAX_TIMEOUT: Duration = Duration::from_secs(i32::MAX as u64);
 const SERVICE_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The address of the D-Bus system bus, unless the environment gives another one.
+const DEFAULT_SYSTEM_BUS_ADDRESS: &str = "unix:path=/run/dbus/system_bus_socket";
 
 /// An error carrying out a Bluetooth operation.
 #[derive(Debug, Error)]
@@ -265,6 +270,41 @@ impl From<WriteOptions> for PropMap {
     }
 }
 
+/// Connects to the D-Bus system bus. This blocks until the bus has answered.
+///
+/// `dbus_tokio::connection::new_system_sync` uses `dbus_bus_get_private`, which holds a global lock
+/// of libdbus until the bus has answered. libdbus also takes that lock to close any connection, or
+/// to use one which has been lost, so a bus which is slow to answer would block other threads doing
+/// that. Connecting by address doesn't take that lock, only the one for registering connections and
+/// looking up their unique names.
+fn connect_to_system_bus() -> Result<(IOResource<SyncConnection>, Arc<SyncConnection>), dbus::Error>
+{
+    if let Some(address) = system_bus_address()
+        && let Ok(mut channel) = Channel::open_private(&address)
+    {
+        channel.register()?;
+        return dbus_tokio::connection::from_channel(channel);
+    }
+    // libdbus may have been built with a different default address, so let it try.
+    dbus_tokio::connection::new_system_sync()
+}
+
+/// Returns the address at which to look for the D-Bus system bus, or `None` if that should be left
+/// to libdbus.
+fn system_bus_address() -> Option<String> {
+    // libdbus ignores the environment in set-user-ID programs, because an address can make it
+    // connect to anything or even run a program.
+    // SAFETY: `getauxval` has no preconditions.
+    if unsafe { libc::getauxval(libc::AT_SECURE) } != 0 {
+        return None;
+    }
+    match env::var("DBUS_SYSTEM_BUS_ADDRESS") {
+        Ok(address) if !address.is_empty() => Some(address),
+        Ok(_) | Err(VarError::NotPresent) => Some(DEFAULT_SYSTEM_BUS_ADDRESS.to_string()),
+        Err(VarError::NotUnicode(_)) => None,
+    }
+}
+
 /// A connection to the Bluetooth daemon. This can be cheaply cloned and passed around to be used
 /// from different places. It is the main entry point to the library.
 #[derive(Clone)]
@@ -314,7 +354,7 @@ impl BluetoothSession {
     pub async fn new()
     -> Result<(impl Future<Output = Result<(), SpawnError>>, Self), BluetoothError> {
         // Connect to the D-Bus system bus (this is blocking, unfortunately).
-        let (dbus_resource, connection) = dbus_tokio::connection::new_system_sync()?;
+        let (dbus_resource, connection) = connect_to_system_bus()?;
         // Configure the connection to send signal messages to all matching `MsgMatch`es, as we may
         // have streams with overlapping match rules.
         connection.set_signal_match_mode(true);
