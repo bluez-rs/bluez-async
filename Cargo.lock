@@ -75,7 +75,7 @@ checksum = "3b5a669bcc736fea33ebf6dd91582933f8a3a409fec6b08e0a36d401736a86a6"
 
 [[package]]
 name = "bluez-async"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "bitflags",
  "bluez-generated",
