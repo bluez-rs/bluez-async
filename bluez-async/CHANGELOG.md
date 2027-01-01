@@ -10,6 +10,10 @@
 - `BluetoothSession::new` no longer holds a global lock of libdbus while it waits for the D-Bus
   daemon to answer. Previously, if the daemon was slow or didn't answer, any other thread closing a
   D-Bus connection was blocked as well.
+- The manufacturer data and service data in the `InterfacesAdded` signal that announces a new
+  device are now reported as `DeviceEvent::ManufacturerData` and `DeviceEvent::ServiceData` after
+  its `DeviceEvent::Discovered`. Previously they were dropped, and BlueZ reports them again only
+  when they change, so the advertisement that made BlueZ create the device was lost to listeners.
 
 ## 0.9.1
 
