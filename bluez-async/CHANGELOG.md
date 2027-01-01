@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Bugfixes
+
+- Dropping a `BluetoothSession`, all its clones and every event stream obtained from them now
+  actually closes its D-Bus connection and completes the join handle with `Ok(())`. In 0.9.1 the
+  task driving the connection never noticed the drop and kept running.
+
 ## 0.9.1
 
 ### Bugfixes
