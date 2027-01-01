@@ -279,8 +279,9 @@ impl From<WriteOptions> for PropMap {
 /// looking up their unique names.
 fn connect_to_system_bus() -> Result<(IOResource<SyncConnection>, Arc<SyncConnection>), dbus::Error>
 {
-    let channel = system_bus_address().and_then(|address| Channel::open_private(&address).ok());
-    if let Some(mut channel) = channel {
+    if let Some(address) = system_bus_address()
+        && let Ok(mut channel) = Channel::open_private(&address)
+    {
         channel.register()?;
         return dbus_tokio::connection::from_channel(channel);
     }
